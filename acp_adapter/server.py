@@ -446,15 +446,17 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
             from agent.runtime_cwd import set_session_cwd
             from tools.mcp_tool_discovery import register_mcp_servers
 
+            from acp_adapter.session_discovery import register_session_servers, with_discovery_hint
+
             configs = {s.name: _mcp_server_config(s) for s in mcp_servers}
 
-            def _register_pinned() -> None:
+            def _register_pinned():
                 # new_session/load_session run outside the per-turn cwd pin; the session's logical cwd is
                 # the default stdio child cwd (tools/mcp_tool_transport.py::_run_stdio), so pin it here.
                 set_session_cwd(state.cwd)
-                register_mcp_servers(configs)
+                return register_session_servers(state.agent, configs, register_mcp_servers)
 
-            await asyncio.to_thread(_register_pinned)  # to_thread already runs in a copied context
+            secondary = await asyncio.to_thread(_register_pinned)  # to_thread already runs in a copied context
         except Exception:
             logger.warning("Session %s: failed to register ACP MCP servers", state.session_id, exc_info=True)
             return
@@ -471,6 +473,7 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
                 enabled_toolsets=agent.enabled_toolsets,
                 disabled_toolsets=getattr(agent, "disabled_toolsets", None), quiet_mode=True,
             )
+            agent.tools = with_discovery_hint(agent.tools, secondary)
             agent.valid_tool_names = {tool["function"]["name"] for tool in agent.tools or []}
             inject_memory_provider_tools(agent)
             if callable(invalidate := getattr(agent, "_invalidate_system_prompt", None)):

@@ -408,6 +408,11 @@ def _unwrap_tool_search_call(
     scope_block: Optional[str] = None
     try:
         from tools import tool_search as _ts
+        # Bridge calls read the live catalog. Direct calls never wait for secondary ACP servers.
+        if function_name in _ts.BRIDGE_TOOL_NAMES:
+            wait = getattr(agent, "_wait_for_acp_mcp", None)
+            if callable(wait):
+                wait(function_name, function_args)
         if function_name != _ts.TOOL_CALL_NAME:
             return function_name, function_args, None
         underlying, underlying_args, err = _ts.resolve_underlying_call(function_args)
