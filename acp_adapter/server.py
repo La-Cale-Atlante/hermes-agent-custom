@@ -169,8 +169,20 @@ def _history_replay_updates(history: list[dict[str, Any]]):
 
 def _mcp_server_config(server: McpServerStdio | McpServerHttp | McpServerSse) -> dict:
     if isinstance(server, McpServerStdio):
-        return {"command": server.command, "args": list(server.args), "env": {i.name: i.value for i in server.env}}
-    return {"url": server.url, "headers": {i.name: i.value for i in server.headers}}
+        config = {"command": server.command, "args": list(server.args), "env": {i.name: i.value for i in server.env}}
+    else:
+        config = {"url": server.url, "headers": {i.name: i.value for i in server.headers}}
+    if _acp_mcp_parallel_opt_in(server.name):
+        config["supports_parallel_tool_calls"] = True
+    return config
+
+
+def _acp_mcp_parallel_opt_in(server_name: str) -> bool:
+    """ACP carries no per-server options, so the client that owns the session servers names the ones
+    that tolerate concurrent calls: ``HERMES_ACP_MCP_PARALLEL=name-a,name-b``, or ``1`` for all of
+    them. Unset: every server keeps one call at a time."""
+    wanted = [name.strip() for name in os.environ.get("HERMES_ACP_MCP_PARALLEL", "").split(",") if name.strip()]
+    return "1" in wanted or server_name in wanted
 
 
 def _restore_env(key: str, value: str | None) -> None:
