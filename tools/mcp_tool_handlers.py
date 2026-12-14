@@ -7,7 +7,7 @@ import contextvars
 import inspect
 import json
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from functools import partial
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -601,7 +601,11 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
         image_paths: List[str] = []  # the LAST attempt's cached images (a recoverer may retry _call)
 
         async def _call():
-            async with server._rpc_lock, _track_inflight_rpc(server, server_name, op, retry_safe=read_only):
+            # A server that opted into ``supports_parallel_tool_calls`` skips the per-server lock: the
+            # planner already batches its calls, and holding the lock ran them one after another anyway.
+            from tools.mcp_tool_scope import _server_key
+            lock = nullcontext() if _server_key(server_name) in _core._parallel_safe_servers else server._rpc_lock
+            async with lock, _track_inflight_rpc(server, server_name, op, retry_safe=read_only):
                 server._pending_call_context = contextvars.copy_context()  # for the elicitation callback
                 try:
                     result = await _call_tool_racing_stdio_death(server, server_name, tool_name, args)

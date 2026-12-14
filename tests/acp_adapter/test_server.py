@@ -764,3 +764,39 @@ class TestDisabledToolsetsFilterToolSurface:
         assert "execute_code" in listed()
         state.agent.disabled_toolsets = ["code_execution"]
         assert "execute_code" not in listed()
+
+
+class TestSessionMcpParallelOptIn:
+    """``HERMES_ACP_MCP_PARALLEL`` opts session-provided MCP servers into parallel tool calls."""
+
+    def _servers(self):
+        from acp.schema import EnvVariable, HttpHeader, McpServerHttp, McpServerStdio
+
+        return [
+            McpServerStdio(name="files", command="node", args=["s.mjs"], env=[EnvVariable(name="A", value="1")]),
+            McpServerHttp(type="http", name="docs", url="https://example.test/mcp",
+                          headers=[HttpHeader(name="Authorization", value="Bearer t")]),
+        ]
+
+    def test_off_by_default(self, monkeypatch):
+        from acp_adapter.server import _mcp_server_config
+
+        monkeypatch.delenv("HERMES_ACP_MCP_PARALLEL", raising=False)
+        configs = [_mcp_server_config(server) for server in self._servers()]
+        assert all("supports_parallel_tool_calls" not in config for config in configs)
+        assert configs[0] == {"command": "node", "args": ["s.mjs"], "env": {"A": "1"}}
+        assert configs[1] == {"url": "https://example.test/mcp", "headers": {"Authorization": "Bearer t"}}
+
+    def test_env_opts_stdio_and_http_servers_in(self, monkeypatch):
+        from acp_adapter.server import _mcp_server_config
+
+        monkeypatch.setenv("HERMES_ACP_MCP_PARALLEL", "1")
+        assert all(_mcp_server_config(server)["supports_parallel_tool_calls"] is True for server in self._servers())
+
+    def test_env_can_name_the_servers(self, monkeypatch):
+        from acp_adapter.server import _mcp_server_config
+
+        monkeypatch.setenv("HERMES_ACP_MCP_PARALLEL", "other, docs")
+        files, docs = (_mcp_server_config(server) for server in self._servers())
+        assert "supports_parallel_tool_calls" not in files
+        assert docs["supports_parallel_tool_calls"] is True
