@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import tomllib
 from importlib.metadata import PackageNotFoundError
+from pathlib import Path
 
 import pytest
+from packaging.requirements import Requirement
 
 import pm
 from plugins.platforms.google_chat import oauth
@@ -75,3 +78,14 @@ def test_ensure_deps_requests_every_extra_before_reporting_a_restart(monkeypatch
     with pytest.raises(pm.InstallError, match="google installed"):
         adapter.ensure_google_chat_deps()
     assert requested == ["google", "google-chat"]
+
+
+def test_staleness_probe_accepts_the_versions_the_google_extra_installs():
+    """The probe compares exact pins: one that lags the declared extra reports the environment as
+    stale right after PM synced it, and no install can ever satisfy it."""
+    root = Path(oauth.__file__).resolve().parents[3]
+    extras = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["optional-dependencies"]
+    declared = {req.name: req for req in map(Requirement, extras["google"])}
+    probed = {req.name: req for req in map(Requirement, oauth._REQUIRED_PACKAGES)}
+    assert declared.keys() <= probed.keys()
+    assert {name: probed[name].specifier for name in declared} == {name: req.specifier for name, req in declared.items()}

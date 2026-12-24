@@ -8,11 +8,12 @@ import os
 import urllib.parse
 import urllib.request
 from contextlib import asynccontextmanager
+from functools import partial
 from typing import Dict, Optional, Set
 from utils import normalize_proxy_url
 from agent.proxy_bypass import is_loopback_host, should_bypass_proxy
 from agent import runtime_cwd as _runtime_cwd
-from tools.mcp_tool_errors import NonMcpEndpointError, _apply_identity_header, _describe_http_failure, _handshake_answered_with_unsupported_version, _handshake_rejected_as_modern, _is_streamable_http_rejection, _make_http_rejection_recorder, _make_mcp_body_cap_transport, _make_redirect_header_stripper, _resolve_client_cert, _unwrap_exception_group
+from tools.mcp_tool_errors import _MCP_HTTP_MAX_BODY_BYTES, NonMcpEndpointError, _apply_identity_header, _describe_http_failure, _handshake_answered_with_unsupported_version, _handshake_rejected_as_modern, _is_streamable_http_rejection, _make_http_rejection_recorder, _make_mcp_body_cap_transport, _make_redirect_header_stripper, _resolve_client_cert, _unwrap_exception_group
 from tools.mcp_tool_lifecycle import _filter_mcp_children, _leader_start_time, _orphan_stdio_pid_servers, _orphan_stdio_pids, _stdio_pgids, _stdio_pids, _stdio_starttimes
 from tools.mcp_tool_common import _core
 from tools.mcp_tool_node_abi import node_abi_error
@@ -76,6 +77,17 @@ def _mcp_proxy_mounts(httpx_mod, url: str, ssl_verify, client_cert, server_name:
         mounts[f"{scheme}://"] = _make_mcp_body_cap_transport(httpx_mod, httpx_mod.AsyncHTTPTransport(
             proxy=proxy_url, verify=ssl_verify, **_present(cert=client_cert)))
     return mounts or None
+
+
+def _align_legacy_sse_event_cap() -> None:
+    """Give the SDK's legacy SSE client our wire cap per event instead of httpx2's 1 MiB default.
+
+    ``streamable_http_client`` takes ``max_sse_event_size``; ``sse_client`` has no such option and
+    opens its stream through this module-level helper, so an event between 1 and 10 MiB would tear
+    the whole session down. The wire-body cap still bounds every event."""
+    from mcp.client import sse
+    if not isinstance(sse.sse_within_origin, partial):
+        sse.sse_within_origin = partial(sse.sse_within_origin, max_event_size=_MCP_HTTP_MAX_BODY_BYTES)
 
 
 def _pgroup_alive(pgid: Optional[int]) -> bool:
@@ -546,6 +558,7 @@ class MCPServerTransportMixin:
                 **_present(mounts=_mcp_proxy_mounts(_httpx_mod, url, ssl_verify, client_cert, self.name),
                            headers=headers, auth=auth))
         sse_kwargs["httpx_client_factory"] = _sse_client_factory
+        _align_legacy_sse_event_cap()
         return _core.sse_client(**sse_kwargs)
 
     def _streamable_http_transport(self, url: str, headers: dict, connect_timeout: float,
@@ -578,7 +591,11 @@ class MCPServerTransportMixin:
         @asynccontextmanager
         async def _owned_client_streams():  # the SDK skips cleanup when http_client is provided
             async with _build_client(**client_kwargs) as http_client:
-                async with _core.streamable_http_client(url, http_client=http_client) as streams:
+                # Without max_sse_event_size the SDK parses each event against httpx2's 1 MiB default, a
+                # tighter second cap under our wire cap: a large tools/list or tool result (an image,
+                # a document) failed as "SSE stream ended without a response".
+                async with _core.streamable_http_client(url, http_client=http_client,
+                                                        max_sse_event_size=_MCP_HTTP_MAX_BODY_BYTES) as streams:
                     yield streams
         return _owned_client_streams()
 
